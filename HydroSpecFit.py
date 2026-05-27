@@ -1471,6 +1471,7 @@ class CycleViscosityCalibrationWindow(ctk.CTkToplevel):
             self.target_btn.configure(text=btn_text, fg_color=btn_color, hover_color=hover_color, width=260)
         if self.group_id is not None:
             self.parent_app.manual_cycle_viscosity_memory[self.group_id] = float(new_visc)
+        self.parent_app.manual_segment_viscosity_memory[self.start_idx] = float(new_visc)
             
         self.parent_app.log(f">>> Cycle Viscosity updated to {new_visc:.5f} Pa·s via Calibration.")
         self.destroy()
@@ -1649,12 +1650,13 @@ class DynamicParamsWindow(ctk.CTkToplevel):
         except (TypeError, ValueError):
             pass
 
-    def mark_manual_calibration(self, group_id, visc_entry, btn_calib):
+    def mark_manual_calibration(self, start_idx, group_id, visc_entry, btn_calib):
         try:
             current_val = float(visc_entry.get())
         except ValueError:
             return
         self.update_cycle_viscosity_memory(group_id, current_val)
+        self.parent_app.manual_segment_viscosity_memory[start_idx] = current_val
         self.set_calibration_button_state(btn_calib, "manual")
 
     def populate_cycles(self):
@@ -1738,6 +1740,8 @@ class DynamicParamsWindow(ctk.CTkToplevel):
                 t_start = times[idx_start]
                 t_end = times[idx_end]
                 segment_label = f"S{seg_idx}" if row_count > 1 else "Main"
+                segment_saved_visc = self.parent_app.manual_segment_viscosity_memory.get(idx_start)
+                current_seg_visc = float(segment_saved_visc) if segment_saved_visc is not None else cycle_default_visc
 
                 ctk.CTkLabel(group_frame, text=segment_label, anchor="center").grid(row=row_idx, column=1, padx=5, pady=6, sticky="ew")
                 ctk.CTkLabel(group_frame, text=f"{t_start:.1f} - {t_end:.1f}", anchor="center").grid(row=row_idx, column=2, padx=5, pady=6, sticky="ew")
@@ -1747,14 +1751,14 @@ class DynamicParamsWindow(ctk.CTkToplevel):
                 entry_theta.grid(row=row_idx, column=3, padx=12, pady=6, sticky="ew")
 
                 entry_visc = ctk.CTkEntry(group_frame, justify="center")
-                entry_visc.insert(0, f"{cycle_default_visc:.5f}")
+                entry_visc.insert(0, f"{current_seg_visc:.5f}")
                 entry_visc.grid(row=row_idx, column=4, padx=12, pady=6, sticky="ew")
 
                 btn_calib = ctk.CTkButton(group_frame, text="Calibrate", fg_color="#3498db", hover_color="#2980b9", width=260)
                 btn_calib.configure(command=lambda s_idx=idx_start, e_idx=idx_end, ent=entry_visc, btn=btn_calib, grp=cycle_count: self.open_cycle_calibration(s_idx, e_idx, ent, btn, grp))
                 btn_calib.grid(row=row_idx, column=5, padx=12, pady=6, sticky="ew")
-                entry_visc.bind("<KeyRelease>", lambda e, grp=cycle_count, ent=entry_visc, btn=btn_calib: self.mark_manual_calibration(grp, ent, btn))
-                entry_visc.bind("<FocusOut>", lambda e, grp=cycle_count, ent=entry_visc, btn=btn_calib: self.mark_manual_calibration(grp, ent, btn))
+                entry_visc.bind("<KeyRelease>", lambda e, s_idx=idx_start, grp=cycle_count, ent=entry_visc, btn=btn_calib: self.mark_manual_calibration(s_idx, grp, ent, btn))
+                entry_visc.bind("<FocusOut>", lambda e, s_idx=idx_start, grp=cycle_count, ent=entry_visc, btn=btn_calib: self.mark_manual_calibration(s_idx, grp, ent, btn))
 
                 self.cycle_inputs.append({
                     'start_time': t_start,
@@ -1783,6 +1787,7 @@ class DynamicParamsWindow(ctk.CTkToplevel):
             inp['visc_entry'].delete(0, 'end')
             inp['visc_entry'].insert(0, val_str)
             self.update_cycle_viscosity_memory(inp['group_id'], val)
+            self.parent_app.manual_segment_viscosity_memory[inp['start_idx']] = val
             if 'btn_calib' in inp and inp['btn_calib'] is not None:
                 self.set_calibration_button_state(inp['btn_calib'], "manual")
                 
@@ -1977,6 +1982,7 @@ class DynamicParamsWindow(ctk.CTkToplevel):
                 inp['visc_entry'].delete(0, 'end')
                 inp['visc_entry'].insert(0, f"{best_visc:.5f}")
                 self.update_cycle_viscosity_memory(inp['group_id'], best_visc)
+                self.parent_app.manual_segment_viscosity_memory[inp['start_idx']] = best_visc
                 
                 if 'btn_calib' in inp and inp['btn_calib'] is not None:
                     self.set_calibration_button_state(inp['btn_calib'], "auto")
@@ -2405,6 +2411,7 @@ class PhysicsOptimizerApp(ctk.CTk):
         self.manual_split_memory = {}
         self.manual_cycle_segment_groups = {}
         self.manual_cycle_viscosity_memory = {}
+        self.manual_segment_viscosity_memory = {}
         
         self.filename_qcmd = "Results" 
         self.filename_echem = "EChem_Data"
@@ -2534,6 +2541,7 @@ class PhysicsOptimizerApp(ctk.CTk):
         self.manual_split_memory = {}
         self.manual_cycle_segment_groups = {}
         self.manual_cycle_viscosity_memory = {}
+        self.manual_segment_viscosity_memory = {}
 
         if self.dynamic_window is not None and self.dynamic_window.winfo_exists():
             self.dynamic_window.destroy()
@@ -2926,7 +2934,29 @@ class PhysicsOptimizerApp(ctk.CTk):
                     [(int(seg_start), int(seg_end)) for seg_start, seg_end in custom_segments],
                     key=lambda seg: seg[0]
                 )
-            local_groups = self.build_cycle_segment_groups(selected_cycle_num, custom_segments)
+            else:
+                if self.cycle_indices is not None and len(self.cycle_indices) >= 3:
+                    split_points = [seg[1] for seg in custom_segments[:-1]]
+                    for i in range(0, len(self.cycle_indices) - 2, 2):
+                        cycle_num = (i // 2) + 1
+                        c_start = int(self.cycle_indices[i])
+                        c_end = int(self.cycle_indices[i + 2])
+
+                        cycle_splits = [c_start]
+                        for sp in split_points:
+                            if c_start < sp < c_end:
+                                cycle_splits.append(sp)
+                        cycle_splits.append(c_end)
+
+                        c_segments = []
+                        for j in range(len(cycle_splits) - 1):
+                            c_segments.append((cycle_splits[j], cycle_splits[j + 1]))
+                        self.manual_cycle_segment_groups[cycle_num] = c_segments
+
+            local_groups = self.build_cycle_segment_groups(
+                selected_cycle_num,
+                custom_segments if selected_cycle_num is not None else None
+            )
             self.open_manual_segments_config(custom_segments, title_suffix=title_suffix, save_key=save_key, segment_groups=local_groups)
 
         OptimizationManualSegmentationWindow(
